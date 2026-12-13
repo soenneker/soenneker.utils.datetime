@@ -31,16 +31,15 @@ public static class DateTimeUtil
     [Pure]
     public static System.DateTime CreateUtcDateTime(int? year = null, int? month = null, int? day = null, int? hour = null, int? minute = null, int? second = null)
     {
-        System.DateTime utcNow = System.DateTime.UtcNow; // Q: is this faster than checking for all nulls for these values?
+        if (year.HasValue && month.HasValue && day.HasValue && hour.HasValue && minute.HasValue && second.HasValue)
+            return new System.DateTime(year.Value, month.Value, day.Value, hour.Value, minute.Value, second.Value, DateTimeKind.Utc);
 
-        year ??= utcNow.Year;
-        month ??= utcNow.Month;
-        day ??= utcNow.Day;
-        hour ??= utcNow.Hour;
-        minute ??= utcNow.Minute;
-        second ??= utcNow.Second;
+        System.DateTime now = System.DateTime.UtcNow;
+        if (year is null && month is null && day is null && hour is null && minute is null && second is null)
+            return now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond));
 
-        return new System.DateTime(year.Value, month.Value, day.Value, hour.Value, minute.Value, second.Value, DateTimeKind.Utc);
+        return new System.DateTime(year ?? now.Year, month ?? now.Month, day ?? now.Day, hour ?? now.Hour, minute ?? now.Minute,
+            second ?? now.Second, DateTimeKind.Utc);
     }
 
     /// <summary>
@@ -62,7 +61,9 @@ public static class DateTimeUtil
     [Pure]
     public static System.DateTime CreateTzDateTime(TimeZoneInfo timeZoneInfo, int? year = null, int? month = null, int? day = null, int? hour = null, int? minute = null, int? second = null)
     {
-        System.DateTime now = TimeZoneInfo.ConvertTimeFromUtc(System.DateTime.UtcNow, timeZoneInfo);
+        System.DateTime now = year.HasValue && month.HasValue && day.HasValue && hour.HasValue && minute.HasValue && second.HasValue
+            ? default
+            : TimeZoneInfo.ConvertTimeFromUtc(System.DateTime.UtcNow, timeZoneInfo);
 
         var wallTime = new System.DateTime(year ?? now.Year, month ?? now.Month, day ?? now.Day, hour ?? now.Hour, minute ?? now.Minute,
             second ?? now.Second, DateTimeKind.Unspecified);
