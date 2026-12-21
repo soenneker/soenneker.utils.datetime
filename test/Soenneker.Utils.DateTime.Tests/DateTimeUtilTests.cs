@@ -1,3 +1,5 @@
+using System;
+
 
 namespace Soenneker.Utils.DateTime.Tests;
 
@@ -25,5 +27,37 @@ public class DateTimeUtilTests
         System.DateTime result = DateTimeUtil.CreateTzDateTime(zone, 2024, month, 15, 12, 0, 0);
         if (result != DateTimeUtil.CreateUtcDateTime(2024, month, 15, utcHour, 0, 0))
             throw new System.InvalidOperationException("Incorrect UTC conversion.");
+    }
+
+    [Test]
+    public void Utc_ranges_use_instants_and_include_the_first_tick_of_the_next_period()
+    {
+        var monday = new System.DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        System.DateTime shifted = System.DateTime.SpecifyKind(monday, DateTimeKind.Unspecified);
+        var weeks = DateTimeUtil.GetWeeklyDateTimesBetween(shifted, shifted.AddDays(7), TimeZoneInfo.Utc);
+        var months = DateTimeUtil.GetMonthlyDateTimesBetween(shifted, shifted.AddMonths(1), TimeZoneInfo.Utc);
+        if (weeks.Count != 2 || weeks[0].startAt.Kind != DateTimeKind.Utc || !weeks[0].startAt.Equals(monday) || weeks[0].endAt != monday.AddDays(7).AddTicks(-1) ||
+            months.Count != 2 || months[0].startAt.Kind != DateTimeKind.Utc || !months[0].startAt.Equals(monday) || months[1].endAt != monday.AddMonths(2).AddTicks(-1))
+            throw new InvalidOperationException("UTC boundaries must include the leap day and preserve tick precision.");
+
+        if (DateTimeUtil.GetMonthlyDateTimesBetween(monday, monday.AddDays(-7), TimeZoneInfo.Utc).Count != 1 ||
+            DateTimeUtil.GetWeeklyDateTimesBetween(monday, monday.AddDays(-7), TimeZoneInfo.Utc).Count != 1)
+            throw new InvalidOperationException("Reversed ranges must still return the first period.");
+    }
+
+    [Test]
+    public void Local_ranges_do_not_resize_when_the_offset_changes()
+    {
+        TimeZoneInfo zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var first = new System.DateTime(2024, 1, 1, 5, 0, 0, DateTimeKind.Utc);
+        var last = new System.DateTime(2024, 3, 11, 4, 0, 0, DateTimeKind.Utc);
+        var weeks = DateTimeUtil.GetWeeklyDateTimesBetween(first, last, zone);
+        if (weeks.Count != 11 || weeks.Capacity != weeks.Count || weeks[^1].startAt != last || weeks[^2].endAt != last.AddTicks(-1))
+            throw new InvalidOperationException("Expected the eleventh local week after the spring transition.");
+
+        TimeZoneInfo tokyo = TimeZoneInfo.FindSystemTimeZoneById("Asia/Tokyo");
+        var months = DateTimeUtil.GetMonthlyDateTimesBetween(first, first.AddMonths(1).AddHours(-14), tokyo);
+        if (months.Count != 2 || months.Capacity != months.Count || months[1].startAt != first.AddMonths(1).AddHours(-14))
+            throw new InvalidOperationException("Expected the first tick of February in Tokyo.");
     }
 }

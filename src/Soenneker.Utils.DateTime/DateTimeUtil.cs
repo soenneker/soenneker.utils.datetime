@@ -1,4 +1,4 @@
-using Soenneker.Extensions.DateTime;
+﻿using Soenneker.Extensions.DateTime;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.Contracts;
@@ -61,6 +61,9 @@ public static class DateTimeUtil
     [Pure]
     public static System.DateTime CreateTzDateTime(TimeZoneInfo timeZoneInfo, int? year = null, int? month = null, int? day = null, int? hour = null, int? minute = null, int? second = null)
     {
+        if (ReferenceEquals(timeZoneInfo, TimeZoneInfo.Utc))
+            return CreateUtcDateTime(year, month, day, hour, minute, second);
+
         System.DateTime now = year.HasValue && month.HasValue && day.HasValue && hour.HasValue && minute.HasValue && second.HasValue
             ? default
             : TimeZoneInfo.ConvertTimeFromUtc(System.DateTime.UtcNow, timeZoneInfo);
@@ -86,22 +89,41 @@ public static class DateTimeUtil
     [Pure]
     public static List<(System.DateTime startAt, System.DateTime endAt)> GetWeeklyDateTimesBetween(System.DateTime startAt, System.DateTime endAt, TimeZoneInfo timeZoneInfo)
     {
-        System.DateTime startDate = startAt.ToStartOfTzWeek(timeZoneInfo);
-        System.DateTime endDate = startDate.ToEndOfTzWeek(timeZoneInfo);
-        int capacity = endAt <= endDate ? 1 : 1 + (int)Math.Ceiling((endAt - endDate).TotalDays / 7d);
-        var result = new List<(System.DateTime startAt, System.DateTime endAt)>(capacity);
-
-        result.Add((startDate, endDate));
-
-        bool isUtc = ReferenceEquals(timeZoneInfo, TimeZoneInfo.Utc);
-        while (endDate < endAt)
+        const long ticksPerWeek = 7 * TimeSpan.TicksPerDay;
+        if (ReferenceEquals(timeZoneInfo, TimeZoneInfo.Utc))
         {
-            startDate = endDate.AddTicks(1);
-            endDate = isUtc
-                ? startDate.AddTicks(7 * TimeSpan.TicksPerDay).AddTicks(-1)
-                : startDate.ToEndOfTzWeek(timeZoneInfo);
+            // The DateTime epoch is a Monday. Weeks in UTC always have exactly seven days.
+            long first = startAt.Ticks / ticksPerWeek * ticksPerWeek;
+            int count = 1 + (int)(Math.Max(0L, endAt.Ticks - first) / ticksPerWeek);
+            var weeks = new List<(System.DateTime, System.DateTime)>(count);
+            for (int i = 0; i < count; i++, first += ticksPerWeek)
+            {
+                var start = new System.DateTime(first, DateTimeKind.Utc);
+                weeks.Add((start, start.AddTicks(ticksPerWeek - 1)));
+            }
 
-            result.Add((startDate, endDate));
+            return weeks;
+        }
+
+        System.DateTime startDate = startAt.ToStartOfTzWeek(timeZoneInfo);
+        System.DateTime nextStart = startDate.ToStartOfNextTzWeek(timeZoneInfo);
+        int capacity = endAt < nextStart ? 1 : 2;
+        if (endAt > nextStart)
+        {
+            // Count calendar weeks in local time, including short and long DST weeks.
+            long endLocalTicks = TimeZoneInfo.ConvertTimeFromUtc(System.DateTime.SpecifyKind(endAt, DateTimeKind.Utc), timeZoneInfo).Ticks;
+            // Round the UTC instant of local Monday midnight to its corresponding Monday.
+            long firstWeek = (startDate.Ticks + ticksPerWeek / 2) / ticksPerWeek;
+            capacity = 1 + (int)(endLocalTicks / ticksPerWeek - firstWeek);
+        }
+
+        var result = new List<(System.DateTime startAt, System.DateTime endAt)>(capacity);
+        result.Add((startDate, nextStart.AddTicks(-1)));
+        while (nextStart <= endAt)
+        {
+            startDate = nextStart;
+            nextStart = startDate.ToStartOfNextTzWeek(timeZoneInfo);
+            result.Add((startDate, nextStart.AddTicks(-1)));
         }
 
         return result;
@@ -123,19 +145,44 @@ public static class DateTimeUtil
     [Pure]
     public static List<(System.DateTime startAt, System.DateTime endAt)> GetMonthlyDateTimesBetween(System.DateTime startAt, System.DateTime endAt, TimeZoneInfo timeZoneInfo)
     {
-        System.DateTime startDate = startAt.ToStartOfTzMonth(timeZoneInfo);
-        System.DateTime endDate = startDate.ToEndOfTzMonth(timeZoneInfo);
-        int capacity = Math.Max(1, (endAt.Year - startDate.Year) * 12 + endAt.Month - startDate.Month + 1);
-        var result = new List<(System.DateTime startAt, System.DateTime endAt)>(capacity);
-
-        result.Add((startDate, endDate));
-
-        while (endDate < endAt)
+        if (ReferenceEquals(timeZoneInfo, TimeZoneInfo.Utc))
         {
-            startDate = endDate.AddTicks(1);
-            endDate = startDate.ToEndOfTzMonth(timeZoneInfo);
+            (int firstYear, int firstMonth, _) = startAt;
+            (int lastYear, int lastMonth, _) = System.DateTime.SpecifyKind(endAt, DateTimeKind.Utc);
+            int count = Math.Max(1, (lastYear - firstYear) * 12 + lastMonth - firstMonth + 1);
+            var months = new List<(System.DateTime, System.DateTime)>(count);
+            var start = new System.DateTime(firstYear, firstMonth, 1, 0, 0, 0, DateTimeKind.Utc);
+            for (int i = 0; i < count; i++)
+            {
+                System.DateTime next = start.AddMonths(1);
+                months.Add((start, next.AddTicks(-1)));
+                start = next;
+            }
 
-            result.Add((startDate, endDate));
+            return months;
+        }
+
+        System.DateTime startDate = startAt.ToStartOfTzMonth(timeZoneInfo);
+        System.DateTime nextStart = startDate.ToStartOfNextTzMonth(timeZoneInfo);
+        int capacity = endAt < nextStart ? 1 : 2;
+        if (endAt > nextStart)
+        {
+            // The midpoint of a full local month is in the same calendar month in UTC.
+            var middle = new System.DateTime((startDate.Ticks + nextStart.Ticks) / 2, DateTimeKind.Utc);
+            System.DateTime last = System.DateTime.SpecifyKind(endAt, DateTimeKind.Utc);
+            // Only dates near a month boundary can cross into another month.
+            if (last.Day is 1 or >= 28)
+                last = TimeZoneInfo.ConvertTimeFromUtc(last, timeZoneInfo);
+            capacity = 1 + (last.Year - middle.Year) * 12 + last.Month - middle.Month;
+        }
+
+        var result = new List<(System.DateTime startAt, System.DateTime endAt)>(capacity);
+        result.Add((startDate, nextStart.AddTicks(-1)));
+        while (nextStart <= endAt)
+        {
+            startDate = nextStart;
+            nextStart = startDate.ToStartOfNextTzMonth(timeZoneInfo);
+            result.Add((startDate, nextStart.AddTicks(-1)));
         }
 
         return result;
