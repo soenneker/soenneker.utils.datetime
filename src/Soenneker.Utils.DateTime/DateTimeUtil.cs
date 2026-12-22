@@ -2,6 +2,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.Contracts;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Soenneker.Extensions.DateTime.Month;
 using Soenneker.Extensions.DateTime.Week;
 
@@ -91,19 +93,7 @@ public static class DateTimeUtil
     {
         const long ticksPerWeek = 7 * TimeSpan.TicksPerDay;
         if (ReferenceEquals(timeZoneInfo, TimeZoneInfo.Utc))
-        {
-            // The DateTime epoch is a Monday. Weeks in UTC always have exactly seven days.
-            long first = startAt.Ticks / ticksPerWeek * ticksPerWeek;
-            int count = 1 + (int)(Math.Max(0L, endAt.Ticks - first) / ticksPerWeek);
-            var weeks = new List<(System.DateTime, System.DateTime)>(count);
-            for (int i = 0; i < count; i++, first += ticksPerWeek)
-            {
-                var start = new System.DateTime(first, DateTimeKind.Utc);
-                weeks.Add((start, start.AddTicks(ticksPerWeek - 1)));
-            }
-
-            return weeks;
-        }
+            return GetUtcWeeklyDateTimesBetween(startAt, endAt);
 
         System.DateTime startDate = startAt.ToStartOfTzWeek(timeZoneInfo);
         System.DateTime nextStart = startDate.ToStartOfNextTzWeek(timeZoneInfo);
@@ -146,21 +136,7 @@ public static class DateTimeUtil
     public static List<(System.DateTime startAt, System.DateTime endAt)> GetMonthlyDateTimesBetween(System.DateTime startAt, System.DateTime endAt, TimeZoneInfo timeZoneInfo)
     {
         if (ReferenceEquals(timeZoneInfo, TimeZoneInfo.Utc))
-        {
-            (int firstYear, int firstMonth, _) = startAt;
-            (int lastYear, int lastMonth, _) = System.DateTime.SpecifyKind(endAt, DateTimeKind.Utc);
-            int count = Math.Max(1, (lastYear - firstYear) * 12 + lastMonth - firstMonth + 1);
-            var months = new List<(System.DateTime, System.DateTime)>(count);
-            var start = new System.DateTime(firstYear, firstMonth, 1, 0, 0, 0, DateTimeKind.Utc);
-            for (int i = 0; i < count; i++)
-            {
-                System.DateTime next = start.AddMonths(1);
-                months.Add((start, next.AddTicks(-1)));
-                start = next;
-            }
-
-            return months;
-        }
+            return GetUtcMonthlyDateTimesBetween(startAt, endAt);
 
         System.DateTime startDate = startAt.ToStartOfTzMonth(timeZoneInfo);
         System.DateTime nextStart = startDate.ToStartOfNextTzMonth(timeZoneInfo);
@@ -186,5 +162,53 @@ public static class DateTimeUtil
         }
 
         return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static List<(System.DateTime startAt, System.DateTime endAt)> GetUtcWeeklyDateTimesBetween(System.DateTime startAt, System.DateTime endAt)
+    {
+        const long ticksPerWeek = 7 * TimeSpan.TicksPerDay;
+        // The DateTime epoch is a Monday. Weeks in UTC always have exactly seven days.
+        long first = startAt.Ticks / ticksPerWeek * ticksPerWeek;
+        int count = 1 + (int)(Math.Max(0L, endAt.Ticks - first) / ticksPerWeek);
+        var weeks = new List<(System.DateTime, System.DateTime)>(count);
+        CollectionsMarshal.SetCount(weeks, count);
+        Span<(System.DateTime, System.DateTime)> ranges = CollectionsMarshal.AsSpan(weeks);
+        for (int i = 0; i < ranges.Length; i++, first += ticksPerWeek)
+        {
+            var start = new System.DateTime(first, DateTimeKind.Utc);
+            ranges[i] = (start, start.AddTicks(ticksPerWeek - 1));
+        }
+
+        return weeks;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static List<(System.DateTime startAt, System.DateTime endAt)> GetUtcMonthlyDateTimesBetween(System.DateTime startAt, System.DateTime endAt)
+    {
+        (int year, int month, _) = startAt;
+        (int lastYear, int lastMonth, _) = System.DateTime.SpecifyKind(endAt, DateTimeKind.Utc);
+        int count = Math.Max(1, (lastYear - year) * 12 + lastMonth - month + 1);
+        var months = new List<(System.DateTime, System.DateTime)>(count);
+        CollectionsMarshal.SetCount(months, count);
+        Span<(System.DateTime, System.DateTime)> ranges = CollectionsMarshal.AsSpan(months);
+        var start = new System.DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        for (int i = 0; i < ranges.Length; i++)
+        {
+            // Keep AddMonths' overflow behavior for the final representable month.
+            System.DateTime next = year == 9999 && month == 12
+                ? start.AddMonths(1)
+                : start.AddTicks(System.DateTime.DaysInMonth(year, month) * TimeSpan.TicksPerDay);
+            ranges[i] = (start, next.AddTicks(-1));
+            start = next;
+            if (++month > 12)
+            {
+                month = 1;
+                year++;
+            }
+        }
+
+        return months;
     }
 }
